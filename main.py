@@ -20,6 +20,9 @@ BRANCH = "main"
 FOLDER_PATH = "media-uploads"
 MORE_ART_URL = "https://t.me/pokithehammy"
 
+# Optional: set GITHUB_TOKEN in Railway for higher rate limits
+GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
+
 # Persistent storage
 DATA_DIR = "/data"
 os.makedirs(DATA_DIR, exist_ok=True)
@@ -30,6 +33,14 @@ all_files = []
 seen_images = set()
 last_refresh = None
 REFRESH_COOLDOWN_MINUTES = 10
+
+# Headers GitHub prefers
+GITHUB_HEADERS = {
+    "User-Agent": "poki-art-bot/1.0",
+    "Accept": "application/vnd.github+json",
+}
+if GITHUB_TOKEN:
+    GITHUB_HEADERS["Authorization"] = f"Bearer {GITHUB_TOKEN}"
 
 # =============== STATE PERSISTENCE ===============
 def load_state():
@@ -62,15 +73,37 @@ def get_all_files():
         
         print(f"[{now}] 🔄 Refreshing file list from GitHub... (cooldown: {REFRESH_COOLDOWN_MINUTES} min)")
         try:
-            commit_sha = requests.get(
-                f"https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/commits/{BRANCH}", 
-                timeout=10
-            ).json()["sha"]
+            # 1. Get latest commit SHA
+            commit_url = f"https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/commits/{BRANCH}"
+            commit_resp = requests.get(commit_url, headers=GITHUB_HEADERS, timeout=15)
             
-            tree = requests.get(
-                f"https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/git/trees/{commit_sha}?recursive=1", 
-                timeout=30
-            ).json()["tree"]
+            if commit_resp.status_code != 200:
+                body_preview = commit_resp.text[:300].replace("\n", " ")
+                print(f"[{now}] ❌ Commit API failed: status={commit_resp.status_code} body={body_preview}")
+                raise Exception(f"Commit API status {commit_resp.status_code}")
+
+            commit_data = commit_resp.json()
+            if "sha" not in commit_data:
+                body_preview = commit_resp.text[:300].replace("\n", " ")
+                print(f"[{now}] ❌ No 'sha' in response: {body_preview}")
+                raise Exception("Response missing 'sha'")
+
+            commit_sha = commit_data["sha"]
+
+            # 2. Get tree
+            tree_url = f"https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/git/trees/{commit_sha}?recursive=1"
+            tree_resp = requests.get(tree_url, headers=GITHUB_HEADERS, timeout=30)
+
+            if tree_resp.status_code != 200:
+                body_preview = tree_resp.text[:300].replace("\n", " ")
+                print(f"[{now}] ❌ Tree API failed: status={tree_resp.status_code} body={body_preview}")
+                raise Exception(f"Tree API status {tree_resp.status_code}")
+
+            tree_data = tree_resp.json()
+            if "tree" not in tree_data:
+                raise Exception("Response missing 'tree'")
+
+            tree = tree_data["tree"]
 
             prefix = f"{FOLDER_PATH}/"
             files = []
@@ -89,6 +122,8 @@ def get_all_files():
             print(f"[{now}] ❌ Failed to fetch files: {e}")
             if all_files:
                 print(f"[{now}] Using cached list ({len(all_files)} files)")
+            else:
+                print(f"[{now}] No cached list available yet")
     else:
         print(f"[{now}] 📦 Using cached list ({len(all_files)} files)")
 
